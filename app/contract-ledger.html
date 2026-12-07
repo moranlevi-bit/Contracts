@@ -288,6 +288,26 @@ button.st:hover { filter: brightness(.95); }
 .gt-st { text-align: right; font-size: 12px; color: var(--muted); padding-left: 8px; }
 .gt-st b { color: var(--fg); font-weight: 600; } .gt-st .od { color: var(--red-ink); font-weight: 600; } .gt-st .ok { color: var(--ok); font-weight: 600; }
 .gt-card + .gt-card { margin-top: 0; }
+.cash-svg { width: 100%; max-width: 980px; min-width: 620px; height: auto; display: block; }
+.cash-grid { stroke: var(--line); stroke-width: 1; }
+.cash-ax { fill: var(--muted); font-size: 11px; }
+.cash-line { fill: none; stroke: var(--brand); stroke-width: 2; }
+.cash-wi { fill: none; stroke: var(--teal); stroke-width: 2; stroke-dasharray: 6 4; }
+.cash-dot { fill: var(--brand); stroke: var(--surface); stroke-width: 2; } .cash-dot.wi { fill: var(--teal); }
+.cash-red { stroke: var(--red); stroke-width: 2; stroke-dasharray: 8 4; }
+.cash-danger { fill: var(--red); opacity: .06; }
+.cash-lbl { fill: var(--fg); font-size: 12px; } .cash-lbl.strong { font-weight: 700; } .cash-lbl.red { fill: var(--red-ink); font-weight: 700; }
+.cash-alert { border: 1px solid var(--red); background: var(--red-pill); color: var(--red-ink); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-top: 8px; }
+.cash-alert ul { margin: 4px 0 0; padding-left: 18px; }
+.cash-ok { border: 1px solid var(--ok); background: var(--ok-soft); color: var(--fg); border-radius: 10px; padding: 8px 12px; font-size: 14px; margin-top: 8px; }
+.cash-form { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 6px 0 10px; }
+.cash-form input, .cash-form select, .cash-wis input, .cash-wis select { border: 1px solid var(--line-strong); border-radius: 6px; padding: 6px 8px; background: var(--surface); color: var(--fg); font: inherit; }
+.cash-wiwrap { margin-top: 10px; }
+.cash-wis { display: grid; gap: 8px; margin-top: 8px; }
+.cash-wi-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.cash-wi-row.on { border-color: var(--teal); }
+.cash-tbl { margin-top: 10px; }
+td .neg, td.neg, b.neg { color: var(--red-ink); }
 .gt-ms { position: absolute; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; transform: rotate(45deg); background: var(--amber); border-radius: 2px; box-shadow: 0 0 0 2px var(--surface); z-index: 2; cursor: default; }
 .gt-ms.past { background: var(--soft); }
 .gt-od .gt-ms { position: relative; left: auto; margin: 0; }
@@ -804,7 +824,7 @@ div.obcol h3 { font-size: 15px; font-weight: 600; margin: 0 0 6px; color: var(--
   let contracts = [], store = null, ledgerDoc = null, auditCol = null, chatCol = null, fbCol = null;
   let sample = null, downloads = null, mcp = null, toolsOK = false, imagesLim = null, maxPrompt = 262144;
   let userName = "", realId = null;
-  let L = { myCompany: "", users: [], savedReports: [], settings: { noticeDays: [90, 60, 30], payDays: [7, 1] }, auto: null, outbox: [], hrAsks: [] };
+  let L = { myCompany: "", users: [], savedReports: [], settings: { noticeDays: [90, 60, 30], payDays: [7, 1] }, auto: null, outbox: [], hrAsks: [], cash: null };
   let auditLog = [], previewId = "";
   let route = { name: "home" };
   const state = { banner: "", briefing: "" };
@@ -1200,6 +1220,154 @@ div.obcol h3 { font-size: 15px; font-weight: 600; margin: 0 0 6px; color: var(--
   // ---------- contracts (all tabs) ----------
   let ctF = { q: "", area: "", st: "" };
   const isAdmin = () => viewer().role === "admin";
+
+  // ---------- cash flow red line (opening cash entered by the user; no bank connection) ----------
+  const cashCfg = () => ({ opening: null, openingDate: "", enteredBy: "", enteredAt: "", lineMode: "payroll", lineAmount: null, lineMonths: 2, whatIf: {}, history: [], ...(L.cash || {}) });
+  function payrollMonthly(list = V()) {
+    // average monthly fixed payroll from HR contracts over the next 12 months
+    const r = moneyCalc({ direction: "out", from: todayISO, to: addMonths(todayISO, 12), list: list.filter((c) => c.area === "hr") });
+    return Math.round(r.fixed / 12);
+  }
+  function redLineValue(cfg = cashCfg()) {
+    if (cfg.lineMode === "amount") return num(cfg.lineAmount) ?? 0;
+    return Math.round((num(cfg.lineMonths) ?? 2) * payrollMonthly());
+  }
+  const WHATIF = {
+    hire: { label: "Hire someone", fields: [["monthly", "Monthly cost (salary + costs)", "number"], ["from", "Starting", "date"]] },
+    delay: { label: "Pay suppliers later", fields: [["days", "Delay supplier payments by (days)", "number"], ["from", "For payments from", "date"]] },
+    prepay: { label: "Prepay a supplier for a discount", fields: [["cid", "Supplier", "supplier"], ["months", "Months to prepay", "number"], ["discount", "Discount (%)", "number"], ["on", "Pay on", "date"]] },
+    letgo: { label: "Let people go", fields: [["cids", "Employees", "employees"], ["from", "Last payroll month", "date"], ["severance", "One-time severance total", "number"]] },
+  };
+  function cashLines(list = V()) {
+    // money in and out from the opening date, plus unpaid overdue bills we owe (counted at the start)
+    const cfg = cashCfg(), from = parseD(cfg.openingDate) ? cfg.openingDate : todayISO, to = addMonths(from, 12);
+    const inn = moneyCalc({ direction: "in", from, to, list }).lines.filter((x) => !x.conditional).map((x) => ({ ...x, dir: 1 }));
+    const out = moneyCalc({ direction: "out", from, to, list }).lines.filter((x) => !x.conditional).map((x) => ({ ...x, dir: -1 }));
+    const odOut = allObligations(list).filter((o) => o.side === "mine" && o.state === "overdue" && !o.conditional && num(o.amount) !== null).map((o) => ({ date: from, org: o.c.org, cid: o.c.id, text: o.text + " (overdue)", amount: Number(o.amount), dir: -1, overdue: true }));
+    const odIn = allObligations(list).filter((o) => o.side === "theirs" && o.state === "overdue" && !o.conditional && num(o.amount) !== null).reduce((s, o) => s + Number(o.amount), 0);
+    return { from, to, lines: [...odOut, ...inn, ...out], overdueInNotCounted: odIn };
+  }
+  function applyWhatIf(lines, wi, from) {
+    const byId = (id) => contracts.find((c) => c.id === id);
+    let L2 = lines.map((x) => ({ ...x }));
+    const on = (k) => wi[k]?.on;
+    if (on("delay")) { const d = Math.max(0, Math.min(180, num(wi.delay.days) ?? 30)), f = parseD(wi.delay.from) ? wi.delay.from : from; L2 = L2.map((x) => (x.dir < 0 && byId(x.cid)?.area === "suppliers" && x.date >= f ? { ...x, date: addDays(x.date, d), whatif: true } : x)); }
+    if (on("prepay")) {
+      const c = byId(wi.prepay.cid), n = Math.max(1, Math.min(12, num(wi.prepay.months) ?? 12)), disc = Math.max(0, Math.min(50, num(wi.prepay.discount) ?? 0)), payOn = parseD(wi.prepay.on) ? wi.prepay.on : from, until = addMonths(payOn, n);
+      if (c) { const covered = L2.filter((x) => x.dir < 0 && x.cid === c.id && x.date >= payOn && x.date < until); const total = covered.reduce((s, x) => s + x.amount, 0);
+        L2 = L2.filter((x) => !covered.includes(x)); if (total) L2.push({ date: payOn, org: c.org, cid: c.id, text: `Prepay ${n} months with ${disc}% discount`, amount: Math.round(total * (1 - disc / 100)), dir: -1, whatif: true }); }
+    }
+    if (on("letgo")) { const ids = new Set(Array.isArray(wi.letgo.cids) ? wi.letgo.cids : []), last = parseD(wi.letgo.from) ? wi.letgo.from : from; L2 = L2.filter((x) => !(x.dir < 0 && ids.has(x.cid) && x.date > last)); const sev = num(wi.letgo.severance) ?? 0; if (sev > 0 && ids.size) L2.push({ date: last, org: "Severance", text: "Severance (what-if)", amount: sev, dir: -1, whatif: true }); }
+    if (on("hire")) { const amt = num(wi.hire.monthly) ?? 0, start = parseD(wi.hire.from) ? wi.hire.from : from; if (amt > 0) for (let d = start, i = 0; i < 13; i++, d = addMonths(d, 1)) L2.push({ date: d, org: "New hire", text: "New hire (what-if)", amount: amt, dir: -1, whatif: true }); }
+    return L2;
+  }
+  function projectCash(lines, opening, from) {
+    const months = []; for (let i = 0; i < 12; i++) months.push(addMonths(from.slice(0, 7) + "-01", i).slice(0, 7));
+    let bal = opening; const out = months.map((m) => {
+      const ls = lines.filter((x) => (m === months[0] ? x.date <= m + "-31" : x.date.startsWith(m)) && x.date <= addMonths(from, 12));
+      const inn = ls.filter((x) => x.dir > 0).reduce((s, x) => s + x.amount, 0), outt = ls.filter((x) => x.dir < 0).reduce((s, x) => s + x.amount, 0);
+      bal += inn - outt; return { m, inn, out: outt, end: bal, lines: ls };
+    });
+    return out;
+  }
+  function redLineCheck(proj, line) {
+    const i = proj.findIndex((p) => p.end < line); if (i < 0) return null;
+    const j = proj.findIndex((p, k) => k > i && p.end >= line);
+    const low = proj.slice(i).reduce((a, p) => (p.end < a.end ? p : a), proj[i]);
+    const pay = proj.slice(i, j < 0 ? proj.length : j).flatMap((p) => p.lines.filter((x) => x.dir < 0)).sort((a, b) => b.amount - a.amount).slice(0, 6);
+    return { breach: proj[i], recover: j < 0 ? null : proj[j], low, payments: pay };
+  }
+  const monthName = (m) => new Date(m + "-01T00:00").toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  function cashState(list = V()) {
+    const cfg = cashCfg(); if (num(cfg.opening) === null) return null;
+    const base = cashLines(list), line = redLineValue(cfg), proj = projectCash(base.lines, Number(cfg.opening), base.from);
+    const wiOn = Object.values(cfg.whatIf || {}).some((w) => w?.on);
+    const projWi = wiOn ? projectCash(applyWhatIf(base.lines, cfg.whatIf, base.from), Number(cfg.opening), base.from) : null;
+    return { cfg, base, line, proj, projWi, alert: redLineCheck(proj, line), alertWi: projWi ? redLineCheck(projWi, line) : null };
+  }
+  let cashEdit = false, cashWiOpen = false;
+  function cashChart(st) {
+    const W = 760, H = 240, pl = 64, pr = 92, pt = 14, pb = 30, all = [...st.proj.map((p) => p.end), ...(st.projWi || []).map((p) => p.end), st.line, Number(st.cfg.opening), 0];
+    let lo = Math.min(...all), hi = Math.max(...all); if (hi === lo) hi = lo + 1; const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    const X = (i) => pl + (i * (W - pl - pr)) / (st.proj.length - 1), Y = (v) => pt + ((hi - v) * (H - pt - pb)) / (hi - lo);
+    const ticks = 4, grid = Array.from({ length: ticks + 1 }, (_, k) => lo + ((hi - lo) * k) / ticks);
+    const path = (arr) => arr.map((p, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(p.end).toFixed(1)}`).join("");
+    const dots = (arr, cls) => arr.map((p, i) => `<circle class="${cls}" cx="${X(i).toFixed(1)}" cy="${Y(p.end).toFixed(1)}" r="4"><title>${esc(monthName(p.m))}: ${esc(money(p.end))} at month end (in ${esc(money(p.inn))}, out ${esc(money(p.out))})</title></circle>`).join("");
+    const yl = Y(st.line), last = st.proj.length - 1;
+    return `<svg class="cash-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Projected cash by month compared with the red line">
+      <rect x="${pl}" y="${yl.toFixed(1)}" width="${W - pl - pr}" height="${Math.max(0, H - pb - yl).toFixed(1)}" class="cash-danger"/>
+      ${grid.map((v) => `<line x1="${pl}" x2="${W - pr}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" class="cash-grid"/><text x="${pl - 8}" y="${(Y(v) + 4).toFixed(1)}" text-anchor="end" class="cash-ax">${esc(compact(v))}</text>`).join("")}
+      ${st.proj.map((p, i) => (i % 2 === 0 || st.proj.length < 8 ? `<text x="${X(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" class="cash-ax">${esc(new Date(p.m + "-01T00:00").toLocaleDateString(undefined, { month: "short" }))}</text>` : "")).join("")}
+      <line x1="${pl}" x2="${W - pr}" y1="${yl.toFixed(1)}" y2="${yl.toFixed(1)}" class="cash-red"/><text x="${W - pr + 6}" y="${(yl + 4).toFixed(1)}" class="cash-lbl red">Red line ${esc(compact(st.line))}</text>
+      ${st.projWi ? `<path d="${path(st.projWi)}" class="cash-wi"/>${dots(st.projWi, "cash-dot wi")}<text x="${W - pr + 6}" y="${(Y(st.projWi[last].end) + 4).toFixed(1)}" class="cash-lbl">What-if ${esc(compact(st.projWi[last].end))}</text>` : ""}
+      <path d="${path(st.proj)}" class="cash-line"/>${dots(st.proj, "cash-dot")}<text x="${W - pr + 6}" y="${(Y(st.proj[last].end) + (st.projWi && Math.abs(Y(st.projWi[last].end) - Y(st.proj[last].end)) < 14 ? 16 : 4)).toFixed(1)}" class="cash-lbl strong">Cash ${esc(compact(st.proj[last].end))}</text>
+    </svg>`;
+  }
+  function alertHtml(a, label) {
+    if (!a) return `<div class="cash-ok">✓ ${label ? esc(label) + ": projected" : "Projected"} cash stays above the red line for the next 12 months.</div>`;
+    return `<div class="cash-alert"><b>⚠ ${label ? esc(label) + ": cash" : "Cash"} is projected to fall below the red line in ${esc(monthName(a.breach.m))}</b> (${esc(money(a.breach.end))} at month end; lowest ${esc(money(a.low.end))} in ${esc(monthName(a.low.m))}). ${a.recover ? `It recovers above the line in <b>${esc(monthName(a.recover.m))}</b>.` : "It does not recover within the next 12 months."}
+      ${a.payments.length ? `<div class="cash-pays">Payments involved:<ul>${a.payments.map((x) => `<li>${esc(fmtD(x.date))} · <b>${esc(x.org)}</b> · ${esc(x.text)} · ${esc(money(x.amount))}${x.whatif ? " (what-if)" : ""}</li>`).join("")}</ul></div>` : ""}</div>`;
+  }
+  function cashHtml() {
+    const cfg = cashCfg(), admin = isAdmin(), st = cashState(), pm = payrollMonthly();
+    const editor = `<div class="cash-form"><div class="formrow">
+        <label>Opening cash (entered by you)<input id="cs_open" type="number" step="any" value="${esc(cfg.opening ?? "")}" placeholder="e.g. 250000"></label>
+        <label>As of<input id="cs_date" type="date" value="${esc(cfg.openingDate || todayISO)}"></label>
+        <label>Red line<select id="cs_mode"><option value="payroll"${cfg.lineMode !== "amount" ? " selected" : ""}>Months of payroll</option><option value="amount"${cfg.lineMode === "amount" ? " selected" : ""}>Fixed amount</option></select></label>
+        <label id="cs_lm_w"${cfg.lineMode === "amount" ? " hidden" : ""}>Months<input id="cs_months" type="number" min="0" step="0.5" value="${esc(cfg.lineMonths ?? 2)}" style="width:80px"></label>
+        <label id="cs_la_w"${cfg.lineMode === "amount" ? "" : " hidden"}>Amount<input id="cs_amount" type="number" step="any" value="${esc(cfg.lineAmount ?? "")}"></label>
+      </div><p class="foot" style="margin:6px 0 10px">Payroll from your HR contracts: about ${esc(money(pm))} a month${pm ? "" : " (no HR payroll found, so use a fixed amount)"}. You can also update these by email to info.contractly@gmail.com, e.g. "Opening cash 250000" or "Red line 2 months of payroll".</p>
+      <div style="display:flex;gap:8px"><button class="btn primary sm" data-act="cashSave">Save</button>${st ? '<button class="btn sm" data-act="cashCancel">Cancel</button>' : ""}</div></div>`;
+    if (!st) return `<section class="card gt-card cash"><div class="gt-head"><div><h2>Cash red line</h2><p>Set a minimum cash level and your current cash, and Contract.ly warns you before projected cash falls below it. There is no bank connection: the opening cash is the figure you enter.</p></div></div>${admin ? editor : '<p class="muted" style="margin:0">An Administrator sets the opening cash and the red line.</p>'}</section>`;
+    const wi = cfg.whatIf || {}, sup = V().filter((c) => c.area === "suppliers"), emp = V().filter((c) => c.area === "hr");
+    const field = (k, [f, lbl, t]) => {
+      const v = wi[k]?.[f];
+      if (t === "supplier") return `<label>${lbl}<select data-wi="${k}|${f}"><option value="">Choose…</option>${sup.map((c) => `<option value="${esc(c.id)}"${c.id === v ? " selected" : ""}>${esc(c.org)}</option>`).join("")}</select></label>`;
+      if (t === "employees") return `<label>${lbl}<select data-wi="${k}|${f}" multiple size="${Math.min(4, Math.max(2, emp.length))}">${emp.map((c) => `<option value="${esc(c.id)}"${(v || []).includes(c.id) ? " selected" : ""}>${esc(c.org)}</option>`).join("")}</select></label>`;
+      return `<label>${lbl}<input data-wi="${k}|${f}" type="${t}" value="${esc(v ?? "")}"${t === "number" ? ' step="any" style="width:120px"' : ""}></label>`;
+    };
+    const wiHtml = `<div class="cash-wiwrap"><button class="link" data-act="cashWi">${cashWiOpen ? "▾" : "▸"} What-if decisions${Object.values(wi).some((w) => w?.on) ? ` (${Object.values(wi).filter((w) => w?.on).length} on)` : ""}</button>${cashWiOpen ? `<div class="cash-wis">${Object.entries(WHATIF).map(([k, d]) => `<div class="cash-wi-row${wi[k]?.on ? " on" : ""}"><label class="chk"><input type="checkbox" data-wi="${k}|on" ${wi[k]?.on ? "checked" : ""} ${admin ? "" : "disabled"}> <b>${d.label}</b></label>${wi[k]?.on ? `<div class="formrow">${d.fields.map((fd) => field(k, fd)).join("")}</div>` : ""}</div>`).join("")}<p class="foot" style="margin:4px 0 0">What-ifs only change this view; nothing in your contracts changes.</p></div>` : ""}</div>`;
+    const rows = st.proj.map((p, i) => `<tr style="cursor:default"><td>${esc(monthName(p.m))}</td><td class="r num">${money(p.inn)}</td><td class="r num">${money(p.out)}</td><td class="r num"><b class="${p.end < st.line ? "neg" : ""}">${money(p.end)}</b></td>${st.projWi ? `<td class="r num${st.projWi[i].end < st.line ? " neg" : ""}">${money(st.projWi[i].end)}</td>` : ""}</tr>`).join("");
+    return `<section class="card gt-card cash"><div class="gt-head"><div><h2>Cash red line</h2><p>Opening cash <b>${esc(money(Number(cfg.opening)))}</b> on ${esc(fmtD(cfg.openingDate || todayISO))} <span class="pill none">entered by the user${cfg.enteredBy ? " · " + esc(cfg.enteredBy) : ""}</span> · Red line <b>${esc(money(st.line))}</b>${cfg.lineMode !== "amount" ? ` (${esc(cfg.lineMonths)} months of payroll)` : ""}</p></div>${admin ? `<button class="btn sm" data-act="cashEdit">Update cash or red line</button>` : ""}</div>
+      ${cashEdit && admin ? editor : ""}
+      ${alertHtml(st.alert)}${st.projWi ? alertHtml(st.alertWi, "With your what-ifs") : ""}
+      <div class="gt-legend" style="margin:10px 0 4px"><span><i style="background:var(--brand)"></i>Projected cash (month end)</span>${st.projWi ? '<span><i style="background:var(--teal)"></i>With what-ifs</span>' : ""}<span><i style="background:var(--red);border-radius:1px;height:3px"></i>Red line</span></div>
+      <div class="gt-scroll">${cashChart(st)}</div>
+      ${wiHtml}
+      <details class="cash-tbl"><summary class="foot">Month by month</summary><div class="tbl-wrap"><table style="min-width:520px"><thead><tr><th>Month</th><th class="r">Money in</th><th class="r">Money out</th><th class="r">Cash at month end</th>${st.projWi ? '<th class="r">With what-ifs</th>' : ""}</tr></thead><tbody>${rows}</tbody></table></div></details>
+      <p class="foot" style="margin:8px 0 0">Projection = opening cash + fixed money in − fixed money out from your contracts and invoices. Conditional amounts are left out.${st.base.overdueInNotCounted ? ` Overdue money owed to you (${esc(money(st.base.overdueInNotCounted))}) isn't counted until it's paid.` : ""} Unpaid overdue bills are counted in the first month. It updates automatically whenever a contract, invoice or payment changes.</p></section>`;
+  }
+  let contractsLoaded = false;
+  async function queueCashAlert() {
+    // when the projection newly crosses the red line (or the crossing changes), leave an alert for the hourly email check
+    if (!ledgerDoc || !contractsLoaded || isPreview() || viewer().role !== "admin" || !L.cash) return;
+    const st = cashState(); if (!st) return;
+    const a = st.alert, key = a ? `${a.breach.m}|${Math.round(a.low.end / 100)}|${a.recover?.m || "none"}` : "ok";
+    if (key === L.cash.alertKey) return;
+    const text = a ? [`Cash is projected to fall below your red line (${money(st.line)}) in ${monthName(a.breach.m)}: ${money(a.breach.end)} at month end; lowest ${money(a.low.end)} in ${monthName(a.low.m)}.`,
+      a.recover ? `It recovers above the line in ${monthName(a.recover.m)}.` : "It does not recover within the next 12 months.",
+      "Payments involved:", ...a.payments.map((x) => `- ${fmtD(x.date)} · ${x.org} · ${x.text} · ${money(x.amount)}`),
+      `Opening cash ${money(Number(st.cfg.opening))} on ${fmtD(st.cfg.openingDate || todayISO)} (entered by the user).`].join("\n") : "";
+    L.cash = { ...L.cash, alertKey: key, alert: a ? { key, at: new Date().toISOString(), emailed: false, text } : null };
+    await saveLedger();
+  }
+  async function saveCash() {
+    if (!isAdmin()) return toast("Only an Administrator can change this.");
+    const open = num($("cs_open").value), date = $("cs_date").value, mode = $("cs_mode").value, months = num($("cs_months")?.value), amount = num($("cs_amount")?.value);
+    if (open === null) return toast("Enter the opening cash.");
+    if (!parseD(date)) return toast("Enter the date of that cash figure.");
+    if (mode === "amount" && amount === null) return toast("Enter the red line amount.");
+    const now = new Date().toISOString(), prev = cashCfg();
+    L.cash = { ...prev, opening: open, openingDate: date, lineMode: mode, lineMonths: months ?? 2, lineAmount: amount, enteredBy: actor(), enteredAt: now, history: [...(prev.history || []), { at: now, by: actor(), opening: open, openingDate: date, lineMode: mode, lineMonths: months, lineAmount: amount, via: "app" }].slice(-50) };
+    await saveLedger(); logEvent("Cash red line settings changed", "", `Opening ${money(open)} on ${date}; red line ${mode === "amount" ? money(amount) : (months ?? 2) + " months of payroll"}`);
+    cashEdit = false; render(); toast("Saved");
+  }
+  async function setWhatIf(k, f, val) {
+    if (!isAdmin()) return;
+    const cfg = cashCfg(), wi = { ...(cfg.whatIf || {}) }; wi[k] = { ...(wi[k] || {}), [f]: val };
+    L.cash = { ...cfg, whatIf: wi }; await saveLedger(); render();
+  }
+
   function ctRows() {
     const q = norm(ctF.q);
     return V().filter((c) => (!ctF.area || c.area === ctF.area) && (!ctF.st || status(c) === ctF.st) && (!q || norm([c.org, c.contractType, c.summary, AREAS[c.area]?.label].join(" ")).includes(q)))
@@ -1726,7 +1894,7 @@ div.obcol h3 { font-size: 15px; font-weight: 600; margin: 0 0 6px; color: var(--
     return `<div class="crumb"><button class="link" data-go="reports">Reports</button><span>›</span><span>${esc(r.title)}</span></div>
       <div class="page-head"><div><h1><span class="ico rp">R</span>${esc(r.title)}</h1><div class="rmeta"><span>Generated ${new Date(r.generatedAt).toLocaleString()}</span><span>${plural(r.contractCount, "contract")}</span>${r.unverified ? '<span class="warn">Includes unverified data</span>' : '<span>Verified data only</span>'}</div></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">${downloads ? '<button class="btn" data-act="rPdf">Export PDF</button><button class="btn" data-act="rXlsx">Export Excel</button><button class="btn" data-act="rCsv">Export CSV</button>' : ""}<button class="btn" data-act="rSave">Save report</button><button class="btn" data-act="rSchedule" title="Needs the email service in the production build">Schedule…</button><button class="btn ai" data-act="rAsk" ${sample ? "" : "disabled"}>✦ Explain</button></div></div>
-      ${r.gantt ? ganttHtml(r.gantt) : ""}<section class="card"><div class="pad">${filters}${r.notes.map((n) => `<p class="foot" style="margin:8px 0 0">${esc(n)}</p>`).join("")}</div></section>${secs}`;
+      ${key === "forecast" ? cashHtml() : ""}${r.gantt ? ganttHtml(r.gantt) : ""}<section class="card"><div class="pad">${filters}${r.notes.map((n) => `<p class="foot" style="margin:8px 0 0">${esc(n)}</p>`).join("")}</div></section>${secs}`;
   }
 
   // ---------- admin ----------
@@ -2632,6 +2800,10 @@ ${ctx}`;
       case "cnew": closeMenu(); return openDrawer("cform:new");
       case "cedit": { const x = byId(d.id); if (x && canEdit(x)) openDrawer("cform:" + x.id); return; }
       case "csave": return saveCForm(drawerKey.slice(6));
+      case "cashSave": return saveCash();
+      case "cashEdit": cashEdit = true; return render();
+      case "cashCancel": cashEdit = false; return render();
+      case "cashWi": cashWiOpen = !cashWiOpen; return render();
       case "empEdit": { const x = byId(d.id); if (x && canEdit(x)) openDrawer("emp:" + x.id); return; }
       case "empSave": return saveEmp(drawerKey.slice(4));
       case "cdel": { if (!isAdmin()) return; const z = document.getElementById("cdz_" + d.id); if (z) z.innerHTML = `<span class="confirm">Delete? <button class="btn danger sm" data-act="cdelYes" data-id="${esc(d.id)}">Delete</button><button class="btn sm" data-act="cdelNo">Keep</button></span>`; return; }
@@ -2695,6 +2867,8 @@ ${ctx}`;
     const dmMap = { dm_party: "party", dm_area: "area", dm_cp: "cp", dm_st: "st", dm_from: "from", dm_to: "to" };
     if (dmMap[id]) { dmF[dmMap[id]] = t.value; if (id === "dm_area") dmF.cp = ""; return render(); }
     if (id === "ct_area") { ctF.area = t.value; return render(); } if (id === "ct_st") { ctF.st = t.value; return render(); }
+    if (id === "cs_mode") { $("cs_lm_w").hidden = t.value === "amount"; $("cs_la_w").hidden = t.value !== "amount"; return; }
+    if (t.dataset?.wi) { const [k, f] = t.dataset.wi.split("|"); const v = f === "on" ? t.checked : t.multiple ? [...t.selectedOptions].map((o) => o.value) : t.type === "number" ? num(t.value) : t.value; return setWhatIf(k, f, v); }
     if (id === "em_st") { const v = empRead(); return renderEmpForm(drawerKey.slice(4), v); }
     if (id === "cf_area") { const v = cfRead(); return renderCForm(drawerKey.slice(6), v); }
     if (id === "lf_st") { listF.st = t.value; return render(); } if (id === "lf_rv") { listF.rv = t.value; return render(); }
@@ -2758,9 +2932,9 @@ ${ctx}`;
     if (db && realId) {
       ledgerDoc = db.doc("data/users/" + realId + "/promisely");
       store = ledgerDoc.collection("contracts"); auditCol = ledgerDoc.collection("audit"); chatCol = ledgerDoc.collection("chats"); fbCol = ledgerDoc.collection("feedback");
-      ledgerDoc.onSnapshot((snap) => { const d = (snap.exists && snap.data()) || {}; L = { myCompany: d.myCompany || "", users: Array.isArray(d.users) ? d.users : [], savedReports: Array.isArray(d.savedReports) ? d.savedReports : [], settings: d.settings || { noticeDays: [90, 60, 30], payDays: [7, 1] }, auto: d.auto || null, outbox: Array.isArray(d.outbox) ? d.outbox : [], hrAsks: Array.isArray(d.hrAsks) ? d.hrAsks : [] }; queueOutbox(); queueHrAsks(); safeRender(); }, () => {});
+      ledgerDoc.onSnapshot((snap) => { const d = (snap.exists && snap.data()) || {}; L = { myCompany: d.myCompany || "", users: Array.isArray(d.users) ? d.users : [], savedReports: Array.isArray(d.savedReports) ? d.savedReports : [], settings: d.settings || { noticeDays: [90, 60, 30], payDays: [7, 1] }, auto: d.auto || null, outbox: Array.isArray(d.outbox) ? d.outbox : [], hrAsks: Array.isArray(d.hrAsks) ? d.hrAsks : [], cash: d.cash || null }; queueOutbox(); queueHrAsks(); queueCashAlert(); safeRender(); }, () => {});
       auditCol.orderBy("at", "desc").limit(300).onSnapshot((snap) => { auditLog = snap.docs.map((x) => x.data()); if (route.name === "admin" || route.id?.startsWith?.("access")) safeRender(); }, () => {});
-      store.onSnapshot((snap) => { contracts = snap.docs.map((x) => ({ id: x.id, ...x.data() })); safeRender(); updateAsstContext(); queueOutbox(); queueHrAsks(); openDeepLink(); },
+      store.onSnapshot((snap) => { contracts = snap.docs.map((x) => ({ id: x.id, ...x.data() })); contractsLoaded = true; safeRender(); updateAsstContext(); queueOutbox(); queueHrAsks(); queueCashAlert(); openDeepLink(); },
         (e) => { state.banner = "Your contracts couldn't be loaded (" + (e?.code || "error") + "). Reload the page to try again."; render(); });
       setScope({ kind: "all" });
     } else if (!state.banner) state.banner = "Sign in to claude.ai to save your contracts. Until then, anything you add disappears when you close the page.";
@@ -2778,7 +2952,7 @@ ${ctx}`;
   function safeRender() {
     const a = document.activeElement;
     if (a && ["of_q", "lf_q", "ct_q", "prompt", "nobText", "areaAsk", "gq", "nu_name", "nu_email", "nu_group", "ad_org", "ad_nd", "ad_pd"].includes(a.id)) { renderChrome(); renderTabs(); return; }
-    if (a && (a.matches?.("[data-fin]") || a.matches?.("[data-obnote]") || a.matches?.("[data-ugroup]") || a.matches?.("[data-cauto]") || a.matches?.("[data-cp]") || a.matches?.("#om_body,#om_sub,#om_to,#au_me,#au_sig,#au_lead"))) { renderChrome(); return; }
+    if (a && (a.matches?.("[data-fin]") || a.matches?.("[data-obnote]") || a.matches?.("[data-ugroup]") || a.matches?.("[data-cauto]") || a.matches?.("[data-wi]") || a.matches?.("#cs_open,#cs_date,#cs_months,#cs_amount") || a.matches?.("[data-cp]") || a.matches?.("#om_body,#om_sub,#om_to,#au_me,#au_sig,#au_lead"))) { renderChrome(); return; }
     render();
   }
 })();
