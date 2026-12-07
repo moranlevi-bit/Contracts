@@ -207,8 +207,9 @@ The app works out projected cash and leaves an alert in the ledger's `cash.alert
 the projection newly falls below the red line, or the month it falls below changes. In every run:
 - If `cash.alert` exists and `emailed` is false, email it to the CEO (morankochal@gmail.com, or `auto.myEmail` if set)
   from the system mailbox, subject "Cash alert: below your red line in <month>", body = `cash.alert.text` plus the app link
-  https://claude.ai/artifact/SYRtn3guQoLa9415cB7ZvZ (Reports → Expected income and payments forecast, where they can
-  try what-if decisions). Then set `cash.alert.emailed: true` and `cash.alert.emailedAt` (pinned update).
+  https://claude.ai/artifact/SYRtn3guQoLa9415cB7ZvZ (Home shows the cash safety box; "Open financial outlook" shows the
+  chart and what-if decisions). The text already says when, why ("Why: ...") and what the owner can do ("What you can
+  do: ...", options the app tested against the red line). Then set `cash.alert.emailed: true` and `cash.alert.emailedAt` (pinned update).
 - If this run changed contracts, invoices or payments (Steps 1, 2, 2c or 2d) and `cash.opening` is set, recalculate the
   same way the app does and, if the result differs from `cash.alertKey`, update `alertKey`/`alert` and send the alert:
   projected cash by month for 12 months from `openingDate` = `opening` + fixed money in − fixed money out (each
@@ -216,7 +217,9 @@ the projection newly falls below the red line, or the month it falls below chang
   month; overdue money owed to us not counted). Red line = `lineAmount`, or `lineMonths` × average monthly fixed HR
   payroll over the next 12 months. Alert on the first month whose end balance is below the red line, with the lowest
   point, the largest payments from that month until it recovers (up to 6), and the month it recovers (or "not within 12
-  months"). Key = `<breach month>|<round(lowest / 100)>|<recovery month or none>`; no breach = `"ok"` (no email).
+  months"). Also add "Why:" (money out vs in during the breach month, largest payments that month) and "What you can do:"
+  (collect overdue money owed to us; pay suppliers 30 or 60 days later; move the largest payment a month), saying for each
+  whether it keeps cash above the line or how much it raises the lowest point; drop options that do not help. Key = `<breach month>|<round(lowest / 100)>|<recovery month or none>`; no breach = `"ok"` (no email).
 
 ## Step 4: digest
 
